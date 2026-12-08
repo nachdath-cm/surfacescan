@@ -1,0 +1,50 @@
+x-backend: &backend
+  build: ./backend
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+psycopg://surfacescan:${POSTGRES_PASSWORD:-surfacescan}@db:5432/surfacescan
+    REDIS_URL: redis://redis:6379/0
+    REPORTS_DIR: /data/reports
+  volumes:
+    - reports:/data/reports
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_started
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: surfacescan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-surfacescan}
+      POSTGRES_DB: surfacescan
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U surfacescan"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+
+  api:
+    <<: *backend
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+  worker:
+    <<: *backend
+    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=4
+
+  web:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  reports:

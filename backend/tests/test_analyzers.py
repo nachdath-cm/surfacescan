@@ -76,6 +76,7 @@ def test_spf_duplicate_and_lookup_limit():
 def test_dmarc():
     f, _ = email_auth.analyze_dmarc([], "a.bj")
     assert f[0].severity == Severity.HIGH
+    assert email_auth.analyze_dmarc([], "a.bj", has_mx=False)[0] == []
     f, _ = email_auth.analyze_dmarc(["v=DMARC1; p=none"], "a.bj")
     assert {x.severity for x in f} == {Severity.MEDIUM, Severity.LOW}
     f, _ = email_auth.analyze_dmarc(["v=DMARC1; p=reject; rua=mailto:d@a.bj"], "a.bj")

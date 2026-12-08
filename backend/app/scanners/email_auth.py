@@ -95,9 +95,11 @@ def parse_tags(record: str) -> dict[str, str]:
     return tags
 
 
-def analyze_dmarc(txt_records: list[str], domain: str) -> tuple[list[Finding], str | None]:
+def analyze_dmarc(txt_records: list[str], domain: str, has_mx: bool = True) -> tuple[list[Finding], str | None]:
     recs = [t for t in txt_records if t.replace(" ", "").lower().startswith("v=dmarc1")]
     loc = f"_dmarc.{domain}"
+    if not recs and not has_mx:
+        return [], None  # déjà couvert par « Domaine sans e-mail non protégé »
     if not recs:
         return [Finding(
             CAT, Severity.HIGH, "Aucune politique DMARC",
@@ -152,7 +154,7 @@ async def scan(domain: str) -> tuple[list[Finding], dict]:
     has_mx = bool([m for m in mx if m.split()[-1] not in (".", "")])
 
     spf_findings, spf_record = analyze_spf(root_txt, has_mx, domain)
-    dmarc_findings, dmarc_record = analyze_dmarc(dmarc_txt, domain)
+    dmarc_findings, dmarc_record = analyze_dmarc(dmarc_txt, domain, has_mx)
 
     dkim_results = await asyncio.gather(
         *(query_txt(resolver, f"{s}._domainkey.{domain}") for s in DKIM_SELECTORS)

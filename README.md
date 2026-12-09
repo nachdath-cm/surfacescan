@@ -22,8 +22,18 @@ FastAPI · Celery + Redis · Postgres · React (Vite) · ReportLab. Le moteur PD
 ```bash
 cp .env.example .env
 docker compose up --build
-# http://localhost:8080
+# http://localhost:8080  (port réglable avec WEB_PORT)
 ```
+
+Une seule image (`Dockerfile` à la racine) contient le front compilé, l'API et le worker. FastAPI sert le front : pas de nginx, pas de CORS.
+
+## Mise en ligne (Render)
+
+1. Sur render.com : **New → Blueprint**, puis choisir ce repo. Render lit `render.yaml` et affiche le coût avant de créer quoi que ce soit.
+2. Ressources créées : le service web, le worker Celery, Redis (Key Value) et Postgres.
+3. L'URL publique est `https://surfacescan-xxxx.onrender.com`. Pour un domaine personnalisé : Settings → Custom Domains, puis un CNAME chez le registrar.
+
+Les PDF sont stockés dans Postgres, car l'API et le worker ne partagent pas de disque sur un PaaS.
 
 En développement, sans Docker :
 
@@ -33,7 +43,7 @@ docker run -d -p 6379:6379 redis:7-alpine
 docker run -d -p 5432:5432 -e POSTGRES_USER=surfacescan -e POSTGRES_PASSWORD=surfacescan postgres:16-alpine
 .venv/bin/uvicorn app.main:app --reload
 .venv/bin/celery -A app.worker.celery_app worker -l info
-cd ../frontend && npm install && npm run dev   # http://localhost:5173
+cd ../frontend && npm install && npm run dev   # http://localhost:5173 (proxy /api vers :8000)
 ```
 
 Tests : `cd backend && .venv/bin/pytest`
@@ -49,6 +59,11 @@ Pour scanner les ports d'un domaine, son propriétaire doit avoir donné son aut
 
 Garde-fous anti-SSRF : le scanner ne contacte que des IP publiques. Ce contrôle s'applique aux sous-domaines, aux redirections HTTP et au TLS.
 
+## Anti-abus
+
+- 5 scans par heure et par IP, et 200 scans par jour au total. Réglable avec `SCANS_PER_IP_PER_HOUR` et `SCANS_PER_DAY_GLOBAL`.
+- Un domaine scanné il y a moins de 10 minutes renvoie le résultat existant au lieu de lancer un nouveau scan.
+
 ## API
 
 | Méthode | Route | |
@@ -57,12 +72,11 @@ Garde-fous anti-SSRF : le scanner ne contacte que des IP publiques. Ce contrôle
 | POST | `/api/domains/{domain}/verify` | Vérifie l'enregistrement TXT |
 | POST | `/api/scans` `{domain}` | Lance un scan (complet si le domaine est vérifié, passif sinon) |
 | GET | `/api/scans/{id}` | État, score, constats |
-| GET | `/api/scans?domain=` | Historique |
 | GET | `/api/scans/{id}/report.pdf` | Rapport PDF |
 
 ## Prochaines étapes
 
-- Comptes utilisateurs et authentification. Pour l'instant, n'importe qui connaissant l'ID d'un scan peut le lire.
+- Comptes utilisateurs. Pour l'instant, l'ID aléatoire d'un scan est le seul secret qui protège son résultat (il n'existe pas de route qui liste les scans), et l'historique est conservé dans le navigateur.
 - Migrations Alembic. Les tables sont aujourd'hui créées au démarrage.
 - Vulnérabilités des extensions WordPress (API WPScan ou Wordfence Intelligence).
 - Scans planifiés (Celery beat) et alertes par e-mail en cas de régression.

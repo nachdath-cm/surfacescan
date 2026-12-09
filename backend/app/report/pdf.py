@@ -10,7 +10,7 @@ Rapport PDF client. Moteur repris du AI Security Toolkit
 
 from __future__ import annotations
 
-from pathlib import Path
+from io import BytesIO
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -254,10 +254,10 @@ def _methodology(report: ScanReport, s) -> list:
     return story
 
 
-def generate_pdf(report: ScanReport, assessment: Assessment, output_path: str) -> str:
-    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+def generate_pdf(report: ScanReport, assessment: Assessment) -> bytes:
     s = _styles()
-    doc = SimpleDocTemplate(output_path, pagesize=A4, topMargin=2 * cm, bottomMargin=2 * cm,
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=2 * cm, bottomMargin=2 * cm,
                             leftMargin=2 * cm, rightMargin=2 * cm,
                             title=f"Surface d'attaque — {report.domain}", author=settings.brand_name)
     story = _cover(report, assessment, s)
@@ -271,4 +271,4 @@ def generate_pdf(report: ScanReport, assessment: Assessment, output_path: str) -
     story += _assets(report, s)
     story += _methodology(report, s)
     doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
-    return output_path
+    return buf.getvalue()

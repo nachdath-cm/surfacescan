@@ -76,5 +76,32 @@ export const api = {
   createScan: (domain: string) =>
     call<Scan>("/api/scans", { method: "POST", body: JSON.stringify({ domain }) }),
   getScan: (id: string) => call<Scan>(`/api/scans/${id}`),
-  listScans: (domain: string) => call<Scan[]>(`/api/scans?domain=${encodeURIComponent(domain)}`),
 };
+
+// Historique local : l'API ne liste pas les scans (l'identifiant fait office de secret).
+export interface HistoryEntry {
+  id: string;
+  domain: string;
+  created_at: string;
+  grade: string | null;
+  mode: string;
+}
+
+const HISTORY_KEY = "surfacescan.history";
+
+export function loadHistory(): HistoryEntry[] {
+  try {
+    return JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]");
+  } catch {
+    return [];
+  }
+}
+
+export function saveToHistory(scan: Scan): HistoryEntry[] {
+  const entry: HistoryEntry = {
+    id: scan.id, domain: scan.domain, created_at: scan.created_at, grade: scan.grade, mode: scan.mode,
+  };
+  const next = [entry, ...loadHistory().filter((h) => h.id !== scan.id)].slice(0, 30);
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+  return next;
+}

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from pathlib import Path
 
 from celery import Celery
 
@@ -57,15 +56,14 @@ def run_scan_task(scan_id: str) -> None:
             run_scan(domain, mode, progress=lambda p, label: _update(scan_id, progress=p, step=label))
         )
         assessment = assess(report.findings, report.categories_checked)
-        pdf_path = str(Path(settings.reports_dir) / f"{scan_id}.pdf")
-        generate_pdf(report, assessment, pdf_path)
+        pdf = generate_pdf(report, assessment)
         _update(
             scan_id,
             status="done", progress=100, step="Terminé", finished_at=utcnow(),
             score=assessment.score, grade=assessment.grade, risk_level=assessment.risk_level,
             category_scores=[c.to_dict() for c in assessment.category_scores],
             findings=[f.to_dict() for f in report.sorted_findings()],
-            assets=report.assets, errors=report.errors, pdf_path=pdf_path,
+            assets=report.assets, errors=report.errors, pdf=pdf,
         )
     except Exception as exc:
         log.exception("Scan %s en échec", scan_id)

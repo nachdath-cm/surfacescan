@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,13 +11,23 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://surfacescan:surfacescan@localhost:5432/surfacescan"
     redis_url: str = "redis://localhost:6379/0"
-    reports_dir: str = "./data/reports"
-    cors_origins: list[str] = ["http://localhost:5173"]
+    # Render fournit l'hôte et le port du Key Value séparément.
+    redis_host: str | None = None
+    redis_port: int = 6379
+
+    # Dossier du front compilé, servi par FastAPI s'il existe.
+    static_dir: str = "./static"
 
     # Un domaine non vérifié (enregistrement TXT) n'a droit qu'au scan passif :
     # pas de scan de ports, uniquement ce qu'un visiteur normal peut observer.
     require_domain_verification: bool = True
     verification_prefix: str = "surfacescan-verify"
+
+    # Anti-abus
+    rate_limit_enabled: bool = True
+    scans_per_ip_per_hour: int = 5
+    scans_per_day_global: int = 200
+    rescan_cooldown_minutes: int = 10
 
     # Limites du moteur
     subfinder_path: str = "subfinder"
@@ -34,6 +45,16 @@ class Settings(BaseSettings):
 
     # Tests / dev : exécute les tâches Celery dans le process de l'API
     celery_eager: bool = False
+
+    @model_validator(mode="after")
+    def _normalize(self) -> "Settings":
+        # Les PaaS donnent « postgres://… » ; SQLAlchemy veut le driver psycopg 3.
+        for prefix in ("postgres://", "postgresql://"):
+            if self.database_url.startswith(prefix):
+                self.database_url = "postgresql+psycopg://" + self.database_url[len(prefix):]
+        if self.redis_host:
+            self.redis_url = f"redis://{self.redis_host}:{self.redis_port}/0"
+        return self
 
 
 settings = Settings()

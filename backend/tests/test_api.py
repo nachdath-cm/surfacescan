@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from fastapi.testclient import TestClient
 
 from app import worker
@@ -45,17 +43,24 @@ def test_full_flow(monkeypatch):
         assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
         assert len(pdf.content) > 3000
 
-        hist = client.get("/api/scans", params={"domain": "exemple.bj"}).json()
-        assert len(hist) == 1
+        # Pas de listing global des scans (fuite des résultats d'autres clients)
+        assert client.get("/api/scans").status_code in (404, 405)
         assert client.get("/api/scans/nope").status_code == 404
 
+        # Relance immédiate : on renvoie le scan récent au lieu d'en créer un nouveau
+        again = client.post("/api/scans", json={"domain": "exemple.bj"})
+        assert again.status_code == 200 and again.json()["id"] == scan["id"]
 
-def test_pdf_written(tmp_path):
+        h = client.get("/api/health").headers
+        assert h["x-frame-options"] == "DENY" and "max-age" in h["strict-transport-security"]
+
+
+def test_pdf_written():
     import asyncio
 
     from app.core.scoring import assess
     from app.report.pdf import generate_pdf
 
     report = asyncio.run(fake_run_scan("a.bj", "full"))
-    out = generate_pdf(report, assess(report.findings, report.categories_checked), str(tmp_path / "r.pdf"))
-    assert Path(out).read_bytes().startswith(b"%PDF")
+    pdf = generate_pdf(report, assess(report.findings, report.categories_checked))
+    assert pdf.startswith(b"%PDF")

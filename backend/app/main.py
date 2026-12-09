@@ -1,15 +1,15 @@
-"""API HTTP de SurfaceScan."""
+"""API HTTP de SurfaceScan (sert aussi le front compilé)."""
 
 from __future__ import annotations
 
 import secrets
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -17,7 +17,9 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.core.net import InvalidDomain, normalize_domain
 from app.db import Domain, Scan, get_session, init_db, utcnow
+from app.ratelimit import RateLimited, check_scan_allowed
 from app.scanners.dns_utils import make_resolver, query_txt
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -25,13 +27,41 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="SurfaceScan API", version="0.1.0", lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
-)
+app = FastAPI(title="SurfaceScan API", version="0.2.0", lifespan=lifespan,
+              docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
+
+SECURITY_HEADERS = {
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                               "img-src 'self' data:; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+}
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for k, v in SECURITY_HEADERS.items():
+        if k == "Content-Security-Policy" and request.url.path.startswith("/api/docs"):
+            continue  # Swagger UI charge ses assets depuis un CDN
+        response.headers.setdefault(k, v)
+    return response
+
+
+@app.exception_handler(RateLimited)
+async def _rate_limited(_: Request, exc: RateLimited):
+    return JSONResponse({"detail": str(exc)}, status_code=429, headers={"Retry-After": str(exc.retry_after)})
+
+
+def client_ip(request: Request) -> str:
+    # Derrière le proxy du PaaS : l'IP réelle est la dernière ajoutée dans
+    # X-Forwarded-For (les entrées de gauche peuvent être forgées par le client).
+    fwd = request.headers.get("true-client-ip") or request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[-1].strip()
+    return request.client.host if request.client else "unknown"
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +101,7 @@ class ScanOut(BaseModel):
 
 def _scan_out(scan: Scan) -> ScanOut:
     out = ScanOut.model_validate(scan, from_attributes=True)
-    if scan.status == "done" and scan.pdf_path:
+    if scan.status == "done":
         out.pdf_url = f"/api/scans/{scan.id}/report.pdf"
     return out
 
@@ -99,6 +129,11 @@ def _get_or_create_domain(session: Session, name: str) -> Domain:
         session.add(d)
         session.commit()
     return d
+
+
+def _aware(dt: datetime) -> datetime:
+    # SQLite (tests) renvoie des datetimes naïfs.
+    return dt if dt.tzinfo else dt.replace(tzinfo=utcnow().tzinfo)
 
 
 # ---------------------------------------------------------------------------
@@ -135,19 +170,33 @@ async def verify_domain(domain: str, session: Session = Depends(get_session)) ->
 
 
 @app.post("/api/scans", response_model=ScanOut, status_code=202)
-def create_scan(body: DomainIn, session: Session = Depends(get_session)) -> ScanOut:
+def create_scan(body: DomainIn, request: Request, response: Response,
+                session: Session = Depends(get_session)) -> ScanOut:
     from app.worker import run_scan_task
 
     name = _normalize(body.domain)
     d = _get_or_create_domain(session, name)
+    mode = "full" if d.verified_at is not None or not settings.require_domain_verification else "passive"
+
     active = session.scalar(
         select(Scan).where(Scan.domain == name, Scan.status.in_(("queued", "running")))
     )
     if active:
-        raise HTTPException(409, f"Un scan est déjà en cours pour {name} ({active.id}).")
+        response.status_code = 200
+        return _scan_out(active)
 
-    full = d.verified_at is not None or not settings.require_domain_verification
-    scan = Scan(domain=name, mode="full" if full else "passive")
+    # Même domaine scanné il y a peu : on renvoie le résultat existant.
+    recent = session.scalar(
+        select(Scan).where(Scan.domain == name, Scan.mode == mode, Scan.status == "done")
+        .order_by(Scan.created_at.desc()).limit(1)
+    )
+    if recent and _aware(recent.created_at) > utcnow() - timedelta(minutes=settings.rescan_cooldown_minutes):
+        response.status_code = 200
+        return _scan_out(recent)
+
+    check_scan_allowed(client_ip(request))
+
+    scan = Scan(domain=name, mode=mode)
     session.add(scan)
     session.commit()
     run_scan_task.delay(scan.id)
@@ -155,14 +204,8 @@ def create_scan(body: DomainIn, session: Session = Depends(get_session)) -> Scan
     return _scan_out(scan)
 
 
-@app.get("/api/scans", response_model=list[ScanOut])
-def list_scans(domain: str | None = None, limit: int = 20,
-               session: Session = Depends(get_session)) -> list[ScanOut]:
-    q = select(Scan).order_by(Scan.created_at.desc()).limit(min(limit, 100))
-    if domain:
-        q = q.where(Scan.domain == _normalize(domain))
-    return [_scan_out(s) for s in session.scalars(q)]
-
+# Pas de route « lister les scans » : sans comptes utilisateurs, l'identifiant
+# (UUID aléatoire) est le seul secret qui protège les résultats d'un client.
 
 @app.get("/api/scans/{scan_id}", response_model=ScanOut)
 def get_scan(scan_id: str, session: Session = Depends(get_session)) -> ScanOut:
@@ -173,9 +216,28 @@ def get_scan(scan_id: str, session: Session = Depends(get_session)) -> ScanOut:
 
 
 @app.get("/api/scans/{scan_id}/report.pdf")
-def get_pdf(scan_id: str, session: Session = Depends(get_session)) -> FileResponse:
+def get_pdf(scan_id: str, session: Session = Depends(get_session)) -> Response:
     scan = session.get(Scan, scan_id)
-    if scan is None or scan.status != "done" or not scan.pdf_path or not Path(scan.pdf_path).exists():
+    if scan is None or scan.status != "done" or not scan.pdf:
         raise HTTPException(404, "Rapport indisponible.")
     filename = f"surfacescan-{scan.domain}-{scan.created_at:%Y%m%d}.pdf"
-    return FileResponse(scan.pdf_path, media_type="application/pdf", filename=filename)
+    return Response(scan.pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+# ---------------------------------------------------------------------------
+# Front (SPA) — monté en dernier pour ne pas masquer /api
+# ---------------------------------------------------------------------------
+
+_static = Path(settings.static_dir)
+if (_static / "index.html").exists():
+    app.mount("/assets", StaticFiles(directory=_static / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str) -> FileResponse:
+        if path.startswith("api/"):
+            raise HTTPException(404)
+        candidate = (_static / path).resolve()
+        if path and candidate.is_file() and _static.resolve() in candidate.parents:
+            return FileResponse(candidate)
+        return FileResponse(_static / "index.html")

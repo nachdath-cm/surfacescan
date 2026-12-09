@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type DomainInfo, type Finding, type Scan, type Severity } from "./api";
+import { api, loadHistory, saveToHistory, type DomainInfo, type Finding, type HistoryEntry, type Scan, type Severity } from "./api";
 
 const SEV_LABEL: Record<Severity, string> = {
   CRITICAL: "Critique",
@@ -19,7 +19,7 @@ export default function App() {
   const [input, setInput] = useState("");
   const [domain, setDomain] = useState<DomainInfo | null>(null);
   const [scan, setScan] = useState<Scan | null>(null);
-  const [history, setHistory] = useState<Scan[]>([]);
+  const [history, setHistory] = useState<HistoryEntry[]>(loadHistory);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -37,8 +37,17 @@ export default function App() {
   }, [scan]);
 
   useEffect(() => {
-    if (domain && scan?.status === "done") api.listScans(domain.domain).then(setHistory).catch(() => {});
-  }, [domain, scan?.status]);
+    if (scan) setHistory(saveToHistory(scan));
+  }, [scan?.id, scan?.status, scan?.grade]);
+
+  // Lien partageable : /?scan=<id>
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("scan");
+    if (id) api.getScan(id).then(setScan).catch((e) => setError((e as Error).message));
+  }, []);
+  useEffect(() => {
+    if (scan) window.history.replaceState(null, "", `?scan=${scan.id}`);
+  }, [scan?.id]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -48,7 +57,6 @@ export default function App() {
     try {
       const d = await api.registerDomain(input);
       setDomain(d);
-      setHistory(await api.listScans(d.domain));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -138,17 +146,19 @@ export default function App() {
       {scan?.status === "failed" && <div className="alert">Le scan a échoué : {scan.error}</div>}
       {scan?.status === "done" && <Results scan={scan} />}
 
-      {domain && history.length > 0 && (
+      {history.length > 0 && (
         <section className="card">
-          <h3>Historique</h3>
+          <h3>Vos derniers scans (sur cet appareil)</h3>
           <ul className="history">
             {history.map((s) => (
               <li key={s.id}>
-                <button className="link" onClick={() => api.getScan(s.id).then(setScan)}>
-                  {new Date(s.created_at).toLocaleString("fr-FR")}
+                <button className="link" onClick={() => api.getScan(s.id).then(setScan).catch((e) => setError((e as Error).message))}>
+                  {s.domain}
                 </button>
                 <span className={`grade-sm ${gradeClass(s.grade)}`}>{s.grade ?? "–"}</span>
-                <span className="muted">{s.mode === "full" ? "complet" : "passif"} · {s.status}</span>
+                <span className="muted">
+                  {new Date(s.created_at).toLocaleString("fr-FR")} · {s.mode === "full" ? "complet" : "passif"}
+                </span>
               </li>
             ))}
           </ul>

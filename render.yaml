@@ -1,0 +1,75 @@
+# Blueprint Render : New > Blueprint > sélectionner ce repo.
+# Render affiche le coût de chaque ressource avant de créer quoi que ce soit.
+
+services:
+  - type: web
+    name: surfacescan
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free            # passer à 0.5c-512mb pour éviter la mise en veille
+    healthCheckPath: /api/health
+    envVars:
+      - fromGroup: surfacescan-settings
+      - key: DATABASE_URL
+        fromDatabase:
+          name: surfacescan-db
+          property: connectionString
+      - key: REDIS_HOST
+        fromService:
+          type: keyvalue
+          name: surfacescan-redis
+          property: host
+      - key: REDIS_PORT
+        fromService:
+          type: keyvalue
+          name: surfacescan-redis
+          property: port
+
+  - type: worker
+    name: surfacescan-worker
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2
+    plan: 0.5c-512mb      # pas d'offre gratuite pour les workers
+    envVars:
+      - fromGroup: surfacescan-settings
+      - key: DATABASE_URL
+        fromDatabase:
+          name: surfacescan-db
+          property: connectionString
+      - key: REDIS_HOST
+        fromService:
+          type: keyvalue
+          name: surfacescan-redis
+          property: host
+      - key: REDIS_PORT
+        fromService:
+          type: keyvalue
+          name: surfacescan-redis
+          property: port
+
+  - type: keyvalue
+    name: surfacescan-redis
+    plan: free
+    maxmemoryPolicy: noeviction   # Celery ne doit pas perdre de tâches
+    ipAllowList: []               # accessible uniquement depuis les services Render
+
+databases:
+  - name: surfacescan-db
+    databaseName: surfacescan
+    user: surfacescan
+    ipAllowList: []
+
+envVarGroups:
+  - name: surfacescan-settings
+    envVars:
+      - key: REQUIRE_DOMAIN_VERIFICATION
+        value: "true"
+      - key: BRAND_NAME
+        value: SurfaceScan
+      - key: BRAND_CONTACT
+        value: ""
+      - key: SCANS_PER_IP_PER_HOUR
+        value: "5"
+      - key: SCANS_PER_DAY_GLOBAL
+        value: "200"

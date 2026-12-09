@@ -4,8 +4,8 @@ import uuid
 from collections.abc import Iterator
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, Float, Integer, String, Text, create_engine
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy import JSON, DateTime, Float, Integer, LargeBinary, String, Text, create_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, deferred, mapped_column, sessionmaker
 
 from app.config import settings
 
@@ -48,7 +48,8 @@ class Scan(Base):
     findings: Mapped[list | None] = mapped_column(JSON)
     assets: Mapped[dict | None] = mapped_column(JSON)
     errors: Mapped[list | None] = mapped_column(JSON)
-    pdf_path: Mapped[str | None] = mapped_column(Text)
+    # Stocké en base : sur un PaaS, l'API et le worker ne partagent pas de disque.
+    pdf: Mapped[bytes | None] = deferred(mapped_column(LargeBinary))
     error: Mapped[str | None] = mapped_column(Text)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

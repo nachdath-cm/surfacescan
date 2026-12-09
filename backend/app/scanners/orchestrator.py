@@ -53,12 +53,19 @@ async def run_scan(domain: str, mode: str, progress: ProgressCb | None = None) -
     page = plain = None
     if web:
         page, plain, web_errors = web
-        if page is None:
-            report.errors.extend(web_errors)
-        report.add(Category.HTTP_HEADERS, http_probe.analyze(page, plain, domain))
+        findings = http_probe.analyze(page, plain, domain)
         if page:
+            report.add(Category.HTTP_HEADERS, findings)
             report.assets["website"] = {"url": page.url, "status": page.status,
                                         "server": page.headers.get("server", "")}
+        elif plain:
+            # Site en HTTP seul : le constat porte sur TLS, les en-têtes ne sont pas évalués.
+            report.add(Category.TLS, findings)
+            report.errors.extend(web_errors)
+        else:
+            # Injoignable : ne pas compter ces catégories comme « parfaites ».
+            report.errors.append("Site web injoignable (ni HTTPS ni HTTP) : en-têtes, TLS et CMS non évalués")
+            report.errors.extend(web_errors)
 
     tls_host = domain
     if page:

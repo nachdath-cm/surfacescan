@@ -1,5 +1,6 @@
 x-backend: &backend
   build: ./backend
+  image: surfacescan-backend:latest
   env_file: .env
   environment:
     DATABASE_URL: postgresql+psycopg://surfacescan:${POSTGRES_PASSWORD:-surfacescan}@db:5432/surfacescan

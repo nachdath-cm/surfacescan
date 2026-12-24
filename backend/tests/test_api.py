@@ -64,3 +64,30 @@ def test_pdf_written():
     report = asyncio.run(fake_run_scan("a.bj", "full"))
     pdf = generate_pdf(report, assess(report.findings, report.categories_checked))
     assert pdf.startswith(b"%PDF")
+
+
+def test_stale_scan_is_released():
+    from datetime import timedelta
+
+    from app.db import Scan, SessionLocal, utcnow
+
+    with TestClient(app) as client:
+        with SessionLocal() as s:
+            stuck = Scan(domain="bloque.bj", mode="passive", status="running",
+                         started_at=utcnow() - timedelta(hours=1))
+            s.add(stuck)
+            s.commit()
+            stuck_id = stuck.id
+
+        # Le worker n'est pas appelé ici : on vérifie seulement la libération.
+        import app.worker as w
+        called = []
+        orig = w.run_scan_task.delay
+        w.run_scan_task.delay = lambda scan_id: called.append(scan_id)
+        try:
+            r = client.post("/api/scans", json={"domain": "bloque.bj"})
+        finally:
+            w.run_scan_task.delay = orig
+        assert r.status_code == 202 and r.json()["id"] != stuck_id
+        assert client.get(f"/api/scans/{stuck_id}").json()["status"] == "failed"
+        assert called == [r.json()["id"]]

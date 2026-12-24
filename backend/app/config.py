@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     scans_per_ip_per_hour: int = 5
     scans_per_day_global: int = 200
     rescan_cooldown_minutes: int = 10
+    # Un scan « en cours » depuis plus longtemps est considéré comme perdu
+    # (conteneur mis en veille ou redémarré en plein scan).
+    stale_scan_minutes: int = 20
 
     # Limites du moteur
     subfinder_path: str = "subfinder"

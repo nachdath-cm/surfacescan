@@ -21,10 +21,11 @@ COPY backend/requirements.txt .
 RUN pip install --no-cache-dir --default-timeout=120 --retries 10 -r requirements.txt
 COPY backend/app ./app
 COPY --from=front /front/dist ./static
+COPY start.sh ./start.sh
 
 RUN useradd -m scanner
 USER scanner
 ENV STATIC_DIR=/app/static PYTHONUNBUFFERED=1
 
 # Les PaaS injectent PORT ; 8000 par défaut en local.
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]
+CMD ["bash", "./start.sh"]

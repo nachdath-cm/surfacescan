@@ -27,26 +27,23 @@ docker compose up --build
 
 Une seule image (`Dockerfile` à la racine) contient le front compilé, l'API et le worker. FastAPI sert le front : pas de nginx, pas de CORS.
 
-## Mise en ligne (Render)
+## Mise en ligne gratuite (Render + Neon)
 
-1. Sur render.com : **New → Blueprint**, puis choisir ce repo. Render lit `render.yaml` et affiche le coût avant de créer quoi que ce soit.
-2. Ressources créées : le service web, le worker Celery, Redis (Key Value) et Postgres.
-3. L'URL publique est `https://surfacescan-xxxx.onrender.com`. Pour un domaine personnalisé : Settings → Custom Domains, puis un CNAME chez le registrar.
+Le site, l'API et le worker tournent dans **un seul conteneur** (`EMBEDDED_WORKER=true`), sur le plan gratuit de Render.
 
-Les PDF sont stockés dans Postgres, car l'API et le worker ne partagent pas de disque sur un PaaS.
+1. **Base de données** : crée un projet gratuit sur [neon.tech](https://neon.tech) et copie la *connection string* (`postgresql://…?sslmode=require`).
+2. **Render** : New → Blueprint, puis choisis ce repo. Quand Render demande `DATABASE_URL`, colle la chaîne Neon.
+3. Render crée le service web gratuit et un Redis gratuit. Le site est en ligne sur `https://surfacescan-xxxx.onrender.com`.
 
-En développement, sans Docker :
+Limites du plan gratuit :
+- Mise en veille après une période sans visite : le premier chargement prend alors environ 1 minute.
+- Un scan à la fois (512 Mo de RAM ; un scan de 50 hôtes utilise environ 200 Mo).
+- Un scan interrompu par une mise en veille est libéré au bout de 20 minutes (`STALE_SCAN_MINUTES`) et peut être relancé.
+- Si le worker plante, le conteneur s'arrête et Render le redémarre.
 
-```bash
-cd backend && python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-docker run -d -p 6379:6379 redis:7-alpine
-docker run -d -p 5432:5432 -e POSTGRES_USER=surfacescan -e POSTGRES_PASSWORD=surfacescan postgres:16-alpine
-.venv/bin/uvicorn app.main:app --reload
-.venv/bin/celery -A app.worker.celery_app worker -l info
-cd ../frontend && npm install && npm run dev   # http://localhost:5173 (proxy /api vers :8000)
-```
+Pour monter en charge : plan payant pour le web, et un service `type: worker` séparé avec `EMBEDDED_WORKER=false`. C'est la configuration du `docker-compose.yml`.
 
-Tests : `cd backend && .venv/bin/pytest`
+Les PDF sont stockés dans Postgres.
 
 ## Scan passif ou scan complet
 

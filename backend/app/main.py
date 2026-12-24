@@ -181,6 +181,12 @@ def create_scan(body: DomainIn, request: Request, response: Response,
     active = session.scalar(
         select(Scan).where(Scan.domain == name, Scan.status.in_(("queued", "running")))
     )
+    if active and _aware(active.started_at or active.created_at) < utcnow() - timedelta(minutes=settings.stale_scan_minutes):
+        active.status, active.step = "failed", "Échec"
+        active.error = "Scan interrompu (serveur redémarré ou mis en veille). Relancez-le."
+        active.finished_at = utcnow()
+        session.commit()
+        active = None
     if active:
         response.status_code = 200
         return _scan_out(active)
